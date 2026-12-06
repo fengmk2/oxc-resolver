@@ -340,6 +340,12 @@ export interface Restriction {
   regex?: string
 }
 
+/**
+ * Resolve `request` in the directory `path` with the default options.
+ *
+ * Every call shares one resolver and its cache: a file created or deleted after a call may go
+ * unseen by later calls. Use a `ResolverFactory` and its `clearCache` to control the cache.
+ */
 export declare function sync(path: string, request: string): ResolveResult
 
 export interface Tsconfig {

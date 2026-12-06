@@ -65,6 +65,8 @@ const resolver = new ResolverFactory();
 assert.equal(resolver.sync(cwd, "./index.js").path, path.join(cwd, "index.js"));
 ```
 
+Calls to `resolve.sync` share one resolver and its file system cache, so a file created or deleted after a call may go unseen by later calls. To clear the cache, create a `ResolverFactory` and call its `clearCache`.
+
 #### File-based Resolution
 
 For file-based resolution with automatic tsconfig discovery, use `resolveFileSync` or `resolveFileAsync`:

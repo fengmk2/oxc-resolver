@@ -95,6 +95,41 @@ test("preserves the runtime package map after changing process.title", () => {
   }
 });
 
+test("top-level sync follows execArgv to another package map", () => {
+  const importer = path.join(fixture, "apps/web/src");
+  const packageMap = (file) => [`--experimental-package-map=${path.join(fixture, file)}`];
+  const [unmapped, mapped, missing] = run(
+    [[], packageMap("node_modules/.package-map.json"), packageMap("missing.json")].map(
+      (execArgv) => ({ api: "sync", execArgv, importer, specifier: "plain-file" }),
+    ),
+  );
+  assert.isString(unmapped.error);
+  assertResolution(mapped, path.join(fixture, "node_modules/store/plain-file.js"));
+  // Reading the missing map fails, which differs from finding no `plain-file` without a map.
+  assert.isString(missing.error);
+  assert.notEqual(missing.error, unmapped.error);
+});
+
+// WASI reads the environment once, when the module starts.
+test.skipIf(process.env.WASI_TEST)(
+  "top-level sync follows NODE_OPTIONS to another package map",
+  () => {
+    const importer = path.join(fixture, "apps/web/src");
+    const packageMap = nodeOptions(path.join(fixture, "node_modules/.package-map.json"));
+    const [unmapped, mapped, unmappedAgain] = run(
+      ["", packageMap, ""].map((nodeOptions) => ({
+        api: "sync",
+        nodeOptions,
+        importer,
+        specifier: "plain-file",
+      })),
+    );
+    assert.isString(unmapped.error);
+    assertResolution(mapped, path.join(fixture, "node_modules/store/plain-file.js"));
+    assert.deepEqual(unmappedAgain, unmapped);
+  },
+);
+
 test("rejects an empty runtime package map instead of falling back to NODE_OPTIONS", () => {
   for (const execArgv of [
     ["--experimental-package-map=valid.json", "--experimental-package-map="],

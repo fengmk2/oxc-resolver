@@ -6,8 +6,9 @@
 static ALLOC: mimalloc_safe::MiMalloc = mimalloc_safe::MiMalloc;
 
 use std::{
+    ffi::OsString,
     path::{Path, PathBuf},
-    sync::Arc,
+    sync::{Arc, Mutex, PoisonError},
 };
 
 use napi::{Either, Task, bindgen_prelude::AsyncTask};
@@ -79,12 +80,41 @@ impl From<oxc_resolver::ModuleType> for ModuleType {
     }
 }
 
+/// Resolve `request` in the directory `path` with the default options.
+///
+/// Every call shares one resolver and its cache: a file created or deleted after a call may go
+/// unseen by later calls. Use a `ResolverFactory` and its `clearCache` to control the cache.
 #[allow(clippy::needless_pass_by_value)]
 #[napi]
 pub fn sync(env: napi::Env, path: String, request: String) -> napi::Result<ResolveResult> {
     let path = PathBuf::from(path);
-    let resolver = Resolver::new(package_map::with_exec_argv(env, ResolveOptions::default())?);
+    let resolver = shared_resolver(package_map::with_exec_argv(env, ResolveOptions::default())?);
     Ok(resolve(&resolver, &path, &request))
+}
+
+/// The resolver of the top-level [`sync`], with the package map settings it was built from.
+struct SharedResolver {
+    /// `NODE_OPTIONS`, where the resolver reads the package map from when `execArgv` names none.
+    node_options: Option<OsString>,
+    resolver: Arc<Resolver>,
+}
+
+static SHARED_RESOLVER: Mutex<Option<SharedResolver>> = Mutex::new(None);
+
+/// The resolver for `options`, built again only when the package map settings change.
+fn shared_resolver(options: ResolveOptions) -> Arc<Resolver> {
+    let node_options =
+        if options.package_map.is_none() { std::env::var_os("NODE_OPTIONS") } else { None };
+    let mut shared = SHARED_RESOLVER.lock().unwrap_or_else(PoisonError::into_inner);
+    if let Some(shared) = shared.as_ref()
+        && shared.resolver.options().package_map == options.package_map
+        && shared.node_options == node_options
+    {
+        return Arc::clone(&shared.resolver);
+    }
+    let resolver = Arc::new(Resolver::new(options));
+    *shared = Some(SharedResolver { node_options, resolver: Arc::clone(&resolver) });
+    resolver
 }
 
 pub struct ResolveTask {
