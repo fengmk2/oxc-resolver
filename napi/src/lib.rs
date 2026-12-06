@@ -375,6 +375,7 @@ impl ResolverFactory {
                 Some(Either::B(version)) if version == "latest" => TypesVersions::Latest,
                 Some(Either::B(version)) => TypesVersions::Version(version),
             },
+            unsafe_cache: op.unsafe_cache.unwrap_or(default.unsafe_cache),
             #[cfg(feature = "yarn_pnp")]
             yarn_pnp: default.yarn_pnp,
         })

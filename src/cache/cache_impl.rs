@@ -5,7 +5,10 @@ use std::{
     hash::{BuildHasherDefault, Hash, Hasher},
     io,
     path::{Path, PathBuf},
-    sync::{Arc, Weak},
+    sync::{
+        Arc, Weak,
+        atomic::{AtomicU64, Ordering},
+    },
 };
 
 use dashmap::{DashMap, mapref::entry::Entry};
@@ -38,15 +41,24 @@ pub struct Cache {
     #[cfg(feature = "yarn_pnp")]
     pub(crate) yarn_pnp_manifest: OnceCell<pnp::Manifest>,
     pub(crate) package_map: Box<PackageMapCache>,
+    /// Bumped by every [`Cache::clear`], so results computed from the cleared entries can be
+    /// told apart.
+    generation: AtomicU64,
 }
 
 impl Cache {
     pub fn clear(&self) {
+        self.generation.fetch_add(1, Ordering::Relaxed);
         self.paths.clear();
         self.tsconfigs_raw.clear();
         self.tsconfigs_built.clear();
         self.tsconfig_paths_built.clear();
         self.package_map.clear();
+    }
+
+    /// How many times the cache has been cleared.
+    pub(crate) fn generation(&self) -> u64 {
+        self.generation.load(Ordering::Relaxed)
     }
 
     /// The underlying filesystem as a trait object.
@@ -409,6 +421,7 @@ impl Cache {
             #[cfg(feature = "yarn_pnp")]
             yarn_pnp_manifest: OnceCell::new(),
             package_map: Box::default(),
+            generation: AtomicU64::new(0),
         }
     }
 

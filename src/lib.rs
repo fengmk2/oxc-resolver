@@ -82,6 +82,7 @@ use rustc_hash::FxHashSet;
 
 use crate::{
     alias::{CompiledAlias, compile_alias},
+    cache::{Importer, ResolutionCache},
     context::ResolveContext as Ctx,
     package_json::ExportsKeys,
     path::SLASH_START,
@@ -133,6 +134,18 @@ pub struct ResolverImpl {
     cache: Arc<Cache>,
     alias: CompiledAlias,
     fallback: CompiledAlias,
+    /// Results kept for [ResolveOptions::unsafe_cache]. They depend on the options, so a clone
+    /// that shares `cache` keeps its own.
+    results: Option<ResolutionCache>,
+}
+
+impl ResolverImpl {
+    pub(crate) fn from_parts(options: ResolveOptions, cache: Arc<Cache>) -> Self {
+        let alias = compile_alias(&options.alias);
+        let fallback = compile_alias(&options.fallback);
+        let results = options.unsafe_cache.then(|| ResolutionCache::new(cache.generation()));
+        Self { options, cache, alias, fallback, results }
+    }
 }
 
 /// Generic implementation of the resolver, parameterized by its [FileSystem] implementation.
@@ -165,23 +178,19 @@ impl<Fs: FileSystem + 'static> ResolverGeneric<Fs> {
     #[must_use]
     pub fn new(options: ResolveOptions) -> Self {
         let options = options.sanitize();
-        let alias = compile_alias(&options.alias);
-        let fallback = compile_alias(&options.fallback);
         let fs = cfg_select! {
             feature = "yarn_pnp" => Fs::new(options.yarn_pnp),
             _ => Fs::new(),
         };
         let cache = Arc::new(Cache::new(Arc::new(fs) as Arc<dyn FileSystem>));
-        let inner = ResolverImpl { options, cache, alias, fallback };
+        let inner = ResolverImpl::from_parts(options, cache);
         Self { inner, _marker: std::marker::PhantomData }
     }
 
     pub fn new_with_file_system(file_system: Fs, options: ResolveOptions) -> Self {
         let options = options.sanitize();
-        let alias = compile_alias(&options.alias);
-        let fallback = compile_alias(&options.fallback);
         let cache = Arc::new(Cache::new(Arc::new(file_system) as Arc<dyn FileSystem>));
-        let inner = ResolverImpl { options, cache, alias, fallback };
+        let inner = ResolverImpl::from_parts(options, cache);
         Self { inner, _marker: std::marker::PhantomData }
     }
 
@@ -190,8 +199,6 @@ impl<Fs: FileSystem + 'static> ResolverGeneric<Fs> {
     #[must_use]
     pub fn clone_with_options(&self, options: ResolveOptions) -> Self {
         let options = options.sanitize();
-        let alias = compile_alias(&options.alias);
-        let fallback = compile_alias(&options.fallback);
         let can_share_cache = options.tsconfig == self.inner.options.tsconfig
             && options.package_map == self.inner.options.package_map;
         let cache = cfg_select! {
@@ -212,7 +219,7 @@ impl<Fs: FileSystem + 'static> ResolverGeneric<Fs> {
                 }
             },
         };
-        let inner = ResolverImpl { options, cache, alias, fallback };
+        let inner = ResolverImpl::from_parts(options, cache);
         Self { inner, _marker: std::marker::PhantomData }
     }
 }
@@ -229,6 +236,9 @@ impl ResolverImpl {
     /// Warning: The caller must ensure that there are no ongoing resolution operations when calling this method. Otherwise, it may cause those operations to return an incorrect result.
     pub fn clear_cache(&self) {
         self.cache.clear();
+        if let Some(results) = &self.results {
+            results.clear();
+        }
     }
 
     /// Check if two resolvers share the same cache (for testing).
@@ -256,10 +266,12 @@ impl ResolverImpl {
         directory: P,
         specifier: &str,
     ) -> Result<Resolution, ResolveError> {
-        let mut ctx = Ctx::default();
         let path = directory.as_ref();
-        let tsconfig = self.manual_tsconfig()?;
-        self.resolve_tracing(path, specifier, tsconfig.as_deref(), &mut ctx)
+        self.with_unsafe_cache(Importer::Directory, path, specifier, || {
+            let mut ctx = Ctx::default();
+            let tsconfig = self.manual_tsconfig()?;
+            self.resolve_tracing(path, specifier, tsconfig.as_deref(), &mut ctx)
+        })
     }
 
     /// Resolve `specifier` for an absolute path to a file.
@@ -275,7 +287,32 @@ impl ResolverImpl {
         file: P,
         specifier: &str,
     ) -> Result<Resolution, ResolveError> {
-        self.resolve_file_impl(file.as_ref(), specifier)
+        let path = file.as_ref();
+        self.with_unsafe_cache(Importer::File, path, specifier, || {
+            self.resolve_file_impl(path, specifier)
+        })
+    }
+
+    /// Runs `resolve` unless [ResolveOptions::unsafe_cache] holds the result of the request.
+    fn with_unsafe_cache<F: FnOnce() -> Result<Resolution, ResolveError>>(
+        &self,
+        importer: Importer,
+        path: &Path,
+        specifier: &str,
+        resolve: F,
+    ) -> Result<Resolution, ResolveError> {
+        let Some(results) = &self.results else {
+            return resolve();
+        };
+        if let Some(resolution) = results.get(self.cache.generation(), importer, path, specifier) {
+            tracing::debug!(path = ?path, specifier = specifier, ret = ?resolution.path, "unsafe_cache hit");
+            return Ok(resolution);
+        }
+        let result = resolve();
+        if let Ok(resolution) = &result {
+            results.insert(importer, path, specifier, resolution);
+        }
+        result
     }
 
     fn resolve_file_impl(&self, path: &Path, specifier: &str) -> Result<Resolution, ResolveError> {

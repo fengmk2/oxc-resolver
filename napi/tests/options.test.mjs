@@ -141,4 +141,25 @@ describe("option", () => {
       }
     });
   });
+
+  describe("unsafeCache", () => {
+    const dir = path.resolve(fixtureDir, "extensions");
+
+    it("should return the same results as without it", async () => {
+      const resolver = new ResolverFactory({ extensions: [".ts", ".js"], unsafeCache: true });
+      const uncached = new ResolverFactory({ extensions: [".ts", ".js"] });
+      for (const request of ["./foo", "./dir", ".", "module/", "./missing"]) {
+        const expected = uncached.sync(dir, request);
+        assert.deepEqual(resolver.sync(dir, request), expected, request);
+        assert.deepEqual(resolver.sync(dir, request), expected, request);
+        assert.deepEqual(await resolver.async(dir, request), expected, request);
+      }
+      const file = path.join(dir, "dir", "index.ts");
+      const expected = uncached.resolveFileSync(file, "./index");
+      assert.deepEqual(resolver.resolveFileSync(file, "./index"), expected);
+      assert.deepEqual(await resolver.resolveFileAsync(file, "./index"), expected);
+      resolver.clearCache();
+      assert.deepEqual(resolver.sync(dir, "./foo"), uncached.sync(dir, "./foo"));
+    });
+  });
 });
