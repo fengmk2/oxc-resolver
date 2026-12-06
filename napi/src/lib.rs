@@ -79,6 +79,10 @@ impl From<oxc_resolver::ModuleType> for ModuleType {
     }
 }
 
+/// Resolve `request` in the directory `path` with the default options.
+///
+/// Every call creates a new resolver and reads the file system from scratch. To resolve many
+/// requests, create one `ResolverFactory` and reuse it.
 #[allow(clippy::needless_pass_by_value)]
 #[napi]
 pub fn sync(env: napi::Env, path: String, request: String) -> napi::Result<ResolveResult> {

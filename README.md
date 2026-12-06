@@ -65,6 +65,8 @@ const resolver = new ResolverFactory();
 assert.equal(resolver.sync(cwd, "./index.js").path, path.join(cwd, "index.js"));
 ```
 
+`resolve.sync` creates a new resolver on every call and reads the file system from scratch. To resolve many requests, create one `ResolverFactory` and reuse it: it caches what it reads, and `clearCache` drops the cache after files change.
+
 #### File-based Resolution
 
 For file-based resolution with automatic tsconfig discovery, use `resolveFileSync` or `resolveFileAsync`:

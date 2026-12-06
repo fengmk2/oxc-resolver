@@ -329,6 +329,12 @@ export interface Restriction {
   regex?: string
 }
 
+/**
+ * Resolve `request` in the directory `path` with the default options.
+ *
+ * Every call creates a new resolver and reads the file system from scratch. To resolve many
+ * requests, create one `ResolverFactory` and reuse it.
+ */
 export declare function sync(path: string, request: string): ResolveResult
 
 export interface Tsconfig {
