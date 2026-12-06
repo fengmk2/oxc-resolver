@@ -20,7 +20,10 @@ const ResolverFactory = binding.ResolverFactory ?? binding.default.ResolverFacto
 const resolver = new ResolverFactory({ conditionNames: ["node", "require"] });
 const results = [];
 
-for (const { nodeOptions, clearCache, importer, specifier, api } of operations) {
+for (const { execArgv, nodeOptions, clearCache, importer, specifier, api } of operations) {
+  if (execArgv !== undefined) {
+    process.execArgv = execArgv;
+  }
   if (nodeOptions !== undefined) {
     process.env.NODE_OPTIONS = nodeOptions;
   }
