@@ -300,6 +300,17 @@ export interface NapiResolveOptions {
    * Default `'latest'`
    */
   typesVersions?: boolean | 'latest' | (string & {})
+  /**
+   * Keep the result of every successful `sync`, `async`, `resolveFileSync` and
+   * `resolveFileAsync`, and return it for the same directory (or file) and request without
+   * resolving again. Errors are not kept. `clearCache` drops the results.
+   *
+   * The resolver already caches what it reads from the file system until `clearCache`, so
+   * a file created or deleted after a resolve can be missed with or without this option.
+   *
+   * Default `false`
+   */
+  unsafeCache?: boolean
 }
 
 export interface ResolveResult {

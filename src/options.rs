@@ -227,6 +227,26 @@ pub struct ResolveOptions {
     /// Default: [TypesVersions::Latest]
     pub types_versions: TypesVersions,
 
+    /// Keep the result of every successful [crate::ResolverImpl::resolve] and
+    /// [crate::ResolverImpl::resolve_file], and return it for the same request without
+    /// resolving again.
+    ///
+    /// A request is the directory (or importing file) and the specifier. A hit costs one hash
+    /// lookup and a copy of the [crate::Resolution]. Errors are not kept.
+    /// [crate::ResolverImpl::clear_cache] drops the results.
+    ///
+    /// The resolver already caches what it reads from the file system until `clear_cache`, so
+    /// a file created or deleted after a resolve can be missed with or without this option.
+    /// The results take memory for each distinct request.
+    ///
+    /// [crate::ResolverImpl::resolve_with_context] and [crate::ResolverImpl::resolve_dts] do not
+    /// use it.
+    ///
+    /// See [enhanced-resolve `unsafeCache`](https://github.com/webpack/enhanced-resolve#resolver-options).
+    ///
+    /// Default: `false`
+    pub unsafe_cache: bool,
+
     /// Enable Yarn Plug'n'Play?.
     ///
     /// Pass in `!!process.versions.pnp` if called from node.js.
@@ -639,6 +659,7 @@ impl Default for ResolveOptions {
             module_type: false,
             allow_package_exports_in_directory_resolve: false,
             types_versions: TypesVersions::Latest,
+            unsafe_cache: false,
             #[cfg(feature = "yarn_pnp")]
             yarn_pnp: std::env::var("OXC_RESOLVER_YARN_PNP").is_ok(),
         }
@@ -727,6 +748,9 @@ impl fmt::Display for ResolveOptions {
         if self.types_versions != TypesVersions::Latest {
             write!(f, "types_versions:{:?},", self.types_versions)?;
         }
+        if self.unsafe_cache {
+            write!(f, "unsafe_cache:{:?},", self.unsafe_cache)?;
+        }
         Ok(())
     }
 }
@@ -779,10 +803,11 @@ mod test {
             builtin_modules: true,
             allow_package_exports_in_directory_resolve: true,
             types_versions: TypesVersions::Ignore,
+            unsafe_cache: true,
             ..ResolveOptions::default()
         };
 
-        let expected = r#"tsconfig:Manual(TsconfigOptions { config_file: "tsconfig.json", references: Auto }),alias:[("a", [Ignore])],alias_fields:[["browser"]],condition_names:["require"],enforce_extension:Enabled,exports_fields:[["exports"]],imports_fields:[["imports"]],extension_alias:[(".js", [".ts"])],extensions:[".js", ".json", ".node"],fallback:[("fallback", [Ignore])],fully_specified:true,main_fields:["main"],main_files:["index"],modules:["node_modules"],resolve_to_context:true,prefer_relative:true,prefer_absolute:true,restrictions:[Path("restrictions")],roots:["roots"],symlinks:true,builtin_modules:true,allow_package_exports_in_directory_resolve:true,types_versions:Ignore,"#;
+        let expected = r#"tsconfig:Manual(TsconfigOptions { config_file: "tsconfig.json", references: Auto }),alias:[("a", [Ignore])],alias_fields:[["browser"]],condition_names:["require"],enforce_extension:Enabled,exports_fields:[["exports"]],imports_fields:[["imports"]],extension_alias:[(".js", [".ts"])],extensions:[".js", ".json", ".node"],fallback:[("fallback", [Ignore])],fully_specified:true,main_fields:["main"],main_files:["index"],modules:["node_modules"],resolve_to_context:true,prefer_relative:true,prefer_absolute:true,restrictions:[Path("restrictions")],roots:["roots"],symlinks:true,builtin_modules:true,allow_package_exports_in_directory_resolve:true,types_versions:Ignore,unsafe_cache:true,"#;
         assert_eq!(format!("{options}"), expected);
 
         let options = ResolveOptions {
@@ -815,6 +840,7 @@ mod test {
             module_type: false,
             allow_package_exports_in_directory_resolve: false,
             types_versions: TypesVersions::Latest,
+            unsafe_cache: false,
         };
 
         assert_eq!(format!("{options}"), "");

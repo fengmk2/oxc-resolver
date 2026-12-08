@@ -271,6 +271,7 @@ See [index.d.ts](https://github.com/oxc-project/oxc-resolver/blob/main/napi/inde
 | nodePath                              | true                      | Append the absolute entries of the `NODE_PATH` environment variable to `modules`                                                                                              |
 | packageMap                            | None                      | Rust only: path to a [Node.js package map](#nodejs-package-maps). Without it, `--experimental-package-map` is read from `NODE_OPTIONS` (Node.js: from `process.execArgv` too) |
 | typesVersions                         | 'latest'                  | Match `typesVersions` and `types@<range>` conditions in `resolveDts*`: `'latest'`, a TypeScript version like `'6.0.3'`, or `false` to ignore.                                 |
+| unsafeCache                           | false                     | Keep successful results and return them for the same directory (or file) and request without resolving again. `clearCache` drops them.                                        |
 
 ### TypeScript Configuration
 
@@ -323,7 +324,6 @@ A key set to `null` is not inherited through `extends`, as in TypeScript.
 | cacheWithContext | true                        | If unsafe cache is enabled, includes `request.context` in the cache key                                                                       |
 | plugins          | []                          | A list of additional resolve plugins which should be applied                                                                                  |
 | resolver         | undefined                   | A prepared Resolver to which the plugins are attached                                                                                         |
-| unsafeCache      | false                       | Use this cache object to unsafely cache the successful requests                                                                               |
 
 ## Debugging
 

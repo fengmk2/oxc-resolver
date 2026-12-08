@@ -2,10 +2,12 @@ mod cache_impl;
 mod cached_meta;
 mod cached_path;
 mod hasher;
+mod resolution_cache;
 mod thread_local;
 
 pub use cache_impl::Cache;
 pub use cached_path::CachedPath;
+pub use resolution_cache::{Importer, ResolutionCache};
 
 #[cfg(test)]
 mod tests {

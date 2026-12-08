@@ -150,6 +150,15 @@ fn oxc_resolver_memory() -> oxc_resolver::ResolverGeneric<BenchMemoryFS> {
     ResolverGeneric::new_with_file_system(fs, resolve_options())
 }
 
+fn oxc_resolver_memory_unsafe_cache() -> oxc_resolver::ResolverGeneric<BenchMemoryFS> {
+    use oxc_resolver::{ResolveOptions, ResolverGeneric};
+    let fs = BenchMemoryFS::new();
+    ResolverGeneric::new_with_file_system(
+        fs,
+        ResolveOptions { unsafe_cache: true, ..resolve_options() },
+    )
+}
+
 fn oxc_resolver_real() -> oxc_resolver::Resolver {
     use oxc_resolver::Resolver;
     Resolver::new(resolve_options())
@@ -270,6 +279,55 @@ fn bench_resolver_memory(c: &mut Criterion) {
             }
         });
     });
+}
+
+/// The `resolver_memory` workloads with [`oxc_resolver::ResolveOptions::unsafe_cache`], where a
+/// repeated request returns the stored result.
+fn bench_resolver_memory_unsafe_cache(c: &mut Criterion) {
+    pin_rayon_threads();
+    let data = data();
+    let cwd = env::current_dir().unwrap();
+    let symlink_test_dir = cwd.join("fixtures/enhanced-resolve/test/temp_symlinks");
+    let symlink_specifiers = (0u32..10000).map(|i| format!("./file{i}")).collect::<Vec<_>>();
+
+    let mut group = c.benchmark_group("resolver_memory_unsafe_cache");
+
+    group.bench_with_input(BenchmarkId::from_parameter("single-thread"), &data, |b, data| {
+        let oxc_resolver = oxc_resolver_memory_unsafe_cache();
+        for (path, request) in data {
+            oxc_resolver.resolve(path, request).unwrap();
+        }
+        b.iter(|| {
+            for (path, request) in data {
+                _ = oxc_resolver.resolve(path, request);
+            }
+        });
+    });
+
+    group.bench_with_input(BenchmarkId::new("multi-thread", PARALLEL_ROUNDS), &data, |b, data| {
+        let oxc_resolver = oxc_resolver_memory_unsafe_cache();
+        for (path, request) in data {
+            oxc_resolver.resolve(path, request).unwrap();
+        }
+        resolve_parallel(&oxc_resolver, data);
+        b.iter(|| resolve_parallel(&oxc_resolver, data));
+    });
+
+    group.bench_with_input(
+        BenchmarkId::from_parameter("resolve from symlinks"),
+        &symlink_specifiers,
+        |b, specifiers| {
+            let oxc_resolver = oxc_resolver_memory_unsafe_cache();
+            for specifier in specifiers {
+                oxc_resolver.resolve(&symlink_test_dir, specifier).unwrap();
+            }
+            b.iter(|| {
+                for specifier in specifiers {
+                    _ = oxc_resolver.resolve(&symlink_test_dir, specifier);
+                }
+            });
+        },
+    );
 }
 
 fn bench_resolver_real(c: &mut Criterion) {
@@ -486,6 +544,7 @@ fn bench_tsconfig_paths_aliases(c: &mut Criterion) {
 criterion_group!(
     resolver,
     bench_resolver_memory,
+    bench_resolver_memory_unsafe_cache,
     bench_resolver_real,
     bench_package_json_deserialization,
     bench_tsconfig_paths_aliases
