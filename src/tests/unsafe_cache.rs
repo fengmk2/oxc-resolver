@@ -1,6 +1,22 @@
 //! Tests for [ResolveOptions::unsafe_cache].
 
-use crate::{Resolution, ResolveContext, ResolveError, ResolveOptions, Resolver, cache::Importer};
+use std::{
+    ffi::OsStr,
+    io,
+    path::{Path, PathBuf},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+        mpsc,
+    },
+    thread,
+    time::Duration,
+};
+
+use crate::{
+    FileMetadata, FileSystem, FileSystemOs, Resolution, ResolveContext, ResolveError,
+    ResolveOptions, Resolver, ResolverGeneric, cache::Importer,
+};
 
 fn options() -> ResolveOptions {
     ResolveOptions {
@@ -57,7 +73,13 @@ fn hit_returns_stored_resolution() {
         package_json: None,
         module_type: None,
     };
-    resolver.results.as_ref().unwrap().insert(Importer::Directory, &f, "./foo", &stored);
+    resolver.results.as_ref().unwrap().insert(
+        resolver.cache.generation(),
+        Importer::Directory,
+        &f,
+        "./foo",
+        &stored,
+    );
     assert_eq!(resolver.resolve(&f, "./foo"), Ok(stored));
     // The same request from a file is a different request.
     assert_eq!(
@@ -137,7 +159,13 @@ fn clear_cache_of_a_clone_sharing_the_cache_drops_results() {
         package_json: None,
         module_type: None,
     };
-    resolver.results.as_ref().unwrap().insert(Importer::Directory, &f, "./foo", &stored);
+    resolver.results.as_ref().unwrap().insert(
+        resolver.cache.generation(),
+        Importer::Directory,
+        &f,
+        "./foo",
+        &stored,
+    );
     clone.clear_cache();
     // The file system cache the result came from is gone, so the result is not used.
     assert_eq!(resolver.resolve(&f, "./foo").map(Resolution::into_path_buf), Ok(f.join("foo.ts")));
@@ -152,4 +180,115 @@ fn resolve_with_context_still_reports_dependencies() {
     let resolution = resolver.resolve_with_context(&f, "./foo", None, &mut context);
     assert_eq!(resolution.map(Resolution::into_path_buf), Ok(f.join("foo.ts")));
     assert!(context.file_dependencies.contains(&f.join("foo.ts")));
+}
+
+/// [FileSystemOs] that hides `foo.ts` until `reveal_foo_ts` is set, and holds the first metadata
+/// lookup of `foo.js` until the test lets it go.
+struct GatedFs {
+    os: FileSystemOs,
+    reveal_foo_ts: Arc<AtomicBool>,
+    /// The lookup of `foo.js` sends on the first channel, then waits on the second.
+    gate: Mutex<Option<(mpsc::Sender<()>, mpsc::Receiver<()>)>>,
+}
+
+impl GatedFs {
+    fn os() -> FileSystemOs {
+        cfg_select! {
+            feature = "yarn_pnp" => FileSystemOs::new(false),
+            _ => FileSystemOs::new(),
+        }
+    }
+
+    fn check(&self, path: &Path) -> io::Result<()> {
+        if path.file_name() == Some(OsStr::new("foo.ts"))
+            && !self.reveal_foo_ts.load(Ordering::SeqCst)
+        {
+            return Err(io::ErrorKind::NotFound.into());
+        }
+        if path.file_name() == Some(OsStr::new("foo.js")) {
+            let gate = self.gate.lock().unwrap().take();
+            if let Some((started, release)) = gate {
+                started.send(()).unwrap();
+                // Ends early when the test drops the sender.
+                let _ = release.recv();
+            }
+        }
+        Ok(())
+    }
+}
+
+impl FileSystem for GatedFs {
+    #[cfg(not(feature = "yarn_pnp"))]
+    fn new() -> Self {
+        Self { os: Self::os(), reveal_foo_ts: Arc::default(), gate: Mutex::default() }
+    }
+
+    #[cfg(feature = "yarn_pnp")]
+    fn new(_yarn_pnp: bool) -> Self {
+        Self { os: Self::os(), reveal_foo_ts: Arc::default(), gate: Mutex::default() }
+    }
+
+    fn read(&self, path: &Path) -> io::Result<Vec<u8>> {
+        self.check(path)?;
+        self.os.read(path)
+    }
+
+    fn read_to_string(&self, path: &Path) -> io::Result<String> {
+        self.check(path)?;
+        self.os.read_to_string(path)
+    }
+
+    fn metadata(&self, path: &Path) -> io::Result<FileMetadata> {
+        self.check(path)?;
+        self.os.metadata(path)
+    }
+
+    fn symlink_metadata(&self, path: &Path) -> io::Result<FileMetadata> {
+        self.check(path)?;
+        self.os.symlink_metadata(path)
+    }
+
+    fn read_link(&self, path: &Path) -> Result<PathBuf, ResolveError> {
+        self.os.read_link(path)
+    }
+
+    fn canonicalize(&self, path: &Path) -> io::Result<PathBuf> {
+        self.check(path)?;
+        self.os.canonicalize(path)
+    }
+}
+
+/// `clear_cache` during a resolve may make that resolve return an old result, but later
+/// requests must not get it.
+#[test]
+#[cfg_attr(target_os = "wasi", ignore)]
+fn clear_cache_during_resolve_does_not_keep_its_result() {
+    let f = super::fixture().join("extensions");
+    let reveal_foo_ts = Arc::new(AtomicBool::new(false));
+    let (started_tx, started_rx) = mpsc::channel();
+    let (release_tx, release_rx) = mpsc::channel();
+    let fs = GatedFs {
+        os: GatedFs::os(),
+        reveal_foo_ts: Arc::clone(&reveal_foo_ts),
+        gate: Mutex::new(Some((started_tx, release_rx))),
+    };
+    let resolver = ResolverGeneric::new_with_file_system(fs, options());
+    thread::scope(|s| {
+        // Dropped if an assertion fails, so the held lookup returns.
+        let release = release_tx;
+        // `foo.ts` is hidden, so this resolve finds `foo.js` and stops at its lookup.
+        let in_flight = s.spawn(|| resolver.resolve(&f, "./foo"));
+        started_rx.recv_timeout(Duration::from_secs(10)).unwrap();
+        reveal_foo_ts.store(true, Ordering::SeqCst);
+        resolver.clear_cache();
+        // Another request uses the resolver after the clear.
+        assert_eq!(
+            resolver.resolve(&f, "./index").map(Resolution::into_path_buf),
+            Ok(f.join("index.ts"))
+        );
+        release.send(()).unwrap();
+        // The running resolve still sees the files from before the clear.
+        assert_eq!(in_flight.join().unwrap().map(Resolution::into_path_buf), Ok(f.join("foo.js")));
+    });
+    assert_eq!(resolver.resolve(&f, "./foo").map(Resolution::into_path_buf), Ok(f.join("foo.ts")));
 }

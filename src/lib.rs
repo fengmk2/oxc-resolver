@@ -304,13 +304,16 @@ impl ResolverImpl {
         let Some(results) = &self.results else {
             return resolve();
         };
-        if let Some(resolution) = results.get(self.cache.generation(), importer, path, specifier) {
+        // Read once: a `clear_cache` during `resolve` leaves the stored result at the old
+        // generation, which `get` no longer returns.
+        let generation = self.cache.generation();
+        if let Some(resolution) = results.get(generation, importer, path, specifier) {
             tracing::debug!(path = ?path, specifier = specifier, ret = ?resolution.path, "unsafe_cache hit");
             return Ok(resolution);
         }
         let result = resolve();
         if let Ok(resolution) = &result {
-            results.insert(importer, path, specifier, resolution);
+            results.insert(generation, importer, path, specifier, resolution);
         }
         result
     }

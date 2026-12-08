@@ -55,9 +55,13 @@ impl Eq for Key {}
 /// A hit returns a copy of the stored [`Resolution`] without running the algorithm. Failed
 /// requests are not kept: an error can come from an I/O failure that a later attempt gets past.
 pub struct ResolutionCache {
-    map: DashMap<Key, Resolution, BuildHasherDefault<IdentityHasher>>,
-    /// The [`super::Cache::generation`] the stored results were computed in. A resolver that
-    /// shares its filesystem cache with a clone sees the clone's `clear_cache` through it.
+    /// Each result is stored with the [`super::Cache::generation`] read before its resolve
+    /// started, and [`Self::get`] returns it only at that generation. A resolve that overlaps a
+    /// `clear_cache` stores a result that no later request gets.
+    map: DashMap<Key, (u64, Resolution), BuildHasherDefault<IdentityHasher>>,
+    /// The generation [`Self::get`] last saw, used to drop all results once it changes. A
+    /// resolver that shares its filesystem cache with a clone sees the clone's `clear_cache`
+    /// through it.
     generation: AtomicU64,
 }
 
@@ -87,7 +91,7 @@ impl ResolutionCache {
         hasher.finish()
     }
 
-    /// The stored result of the request, when the filesystem cache is still at `generation`.
+    /// The stored result of the request, when its resolve started at `generation`.
     #[expect(
         clippy::cast_possible_truncation,
         reason = "shard selection needs only the low bits of the hash"
@@ -109,11 +113,15 @@ impl ResolutionCache {
         let shard = self.map.shards()[self.map.determine_shard(hash as usize)].read();
         shard
             .get(hash, |(key, _)| key.hash == hash && key.matches(importer, path, specifier))
-            .map(|(_, resolution)| resolution.get().clone())
+            .map(|(_, entry)| entry.get())
+            .filter(|(stored_generation, _)| *stored_generation == generation)
+            .map(|(_, resolution)| resolution.clone())
     }
 
+    /// Stores the result of a resolve that started at `generation`.
     pub fn insert(
         &self,
+        generation: u64,
         importer: Importer,
         path: &Path,
         specifier: &str,
@@ -121,6 +129,6 @@ impl ResolutionCache {
     ) {
         let hash = Self::hash(importer, path, specifier);
         let key = Key { hash, importer, path: path.into(), specifier: specifier.into() };
-        self.map.insert(key, resolution.clone());
+        self.map.insert(key, (generation, resolution.clone()));
     }
 }

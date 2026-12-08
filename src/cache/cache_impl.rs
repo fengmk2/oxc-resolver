@@ -48,17 +48,18 @@ pub struct Cache {
 
 impl Cache {
     pub fn clear(&self) {
-        self.generation.fetch_add(1, Ordering::Relaxed);
         self.paths.clear();
         self.tsconfigs_raw.clear();
         self.tsconfigs_built.clear();
         self.tsconfig_paths_built.clear();
         self.package_map.clear();
+        // Bump last, so a resolve that reads the new generation finds the entries above gone.
+        self.generation.fetch_add(1, Ordering::Release);
     }
 
     /// How many times the cache has been cleared.
     pub(crate) fn generation(&self) -> u64 {
-        self.generation.load(Ordering::Relaxed)
+        self.generation.load(Ordering::Acquire)
     }
 
     /// The underlying filesystem as a trait object.
